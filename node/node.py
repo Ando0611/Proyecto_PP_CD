@@ -2,19 +2,22 @@
 Nodo del Campo de Datos - Calculadora Distribuida (arquitectura ADS)
 
 Responsabilidad única: comunicación. Forma la malla con los otros nodos,
-acepta conexiones de células (GUI y servidor) y retransmite por broadcast
-todos los mensajes que recibe. No calcula operaciones.
+acepta conexiones de células (GUI, servidor y gestor) y retransmite por
+broadcast todos los mensajes que recibe. No calcula operaciones ni decide
+quién atiende: eso lo resuelven las células con el Código de Contenido y el
+folio.
 
 - Acepta conexiones de nodos y de células por el mismo puerto. El primer
-  mensaje de cada conexión indica el tipo de entidad ("nodo", "gui" o
-  "servidor") y su id.
+  mensaje de cada conexión indica el tipo de entidad y su id.
 - Al arrancar se conecta a los nodos indicados en --vecinos.
 - Cada mensaje recibido se reenvía a todas las conexiones activas, excepto
   a aquella por la que llegó.
 - Prevención de ciclos: se guardan los ids de los mensajes ya procesados;
   si un mensaje llega otra vez, se descarta.
-- Respuestas duplicadas: solo se retransmite la primera respuesta de cada
-  solicitud; las demás se descartan.
+- Huella: antes de retransmitir, el nodo agrega su id a la huella del
+  mensaje (trayectoria lógica).
+- Latido (HB_NODO): cada INTERVALO_HB segundos anuncia sus conexiones
+  activas; con eso se arma la topología.
 
 Uso:
     python node.py --id N1 --port 6001
@@ -26,12 +29,16 @@ import os
 import socket
 import sys
 import threading
+import time
 from collections import deque
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from common.protocol import enviar, make_conexion, parse_direccion, recibir  # noqa: E402
+from common.protocol import (  # noqa: E402
+    INTERVALO_HB, enviar, make_conexion, mensaje, parse_direccion, recibir,
+)
 
-MAX_IDS = 1000  # cuántos ids recientes recuerda el nodo
+MAX_IDS = 5000  # cuántos ids recientes recuerda el nodo
+SIN_BITACORA = {"HB", "HB_NODO"}  # latidos: se retransmiten pero no se imprimen
 
 
 class Node:
@@ -43,8 +50,7 @@ class Node:
         self.conexiones: dict[socket.socket, str] = {}
         # registro temporal de ids de mensajes ya procesados
         self.vistos = deque(maxlen=MAX_IDS)
-        # registro temporal de solicitudes que ya tienen respuesta
-        self.respondidas = deque(maxlen=MAX_IDS)
+        self.vistos_set: set = set()
 
     def start(self, vecinos: list):
         for direccion in vecinos:
@@ -55,6 +61,7 @@ class Node:
         listener.bind(("0.0.0.0", self.port))
         listener.listen()
         self._log(f"Escuchando en el puerto {self.port}")
+        threading.Thread(target=self._latir, daemon=True).start()
         while True:
             conn, _ = listener.accept()
             threading.Thread(target=self._aceptar, args=(conn,), daemon=True).start()
@@ -86,7 +93,8 @@ class Node:
                 self.conexiones[sock] = nombre
                 self._log(f"Conectado: {nombre} | conexiones activas: {sorted(self.conexiones.values())}")
             for msg in mensajes:
-                self._broadcast(msg, sock)
+                if "codigo" in msg:
+                    self._broadcast(msg, sock)
         except (OSError, StopIteration, ValueError):
             pass
         finally:
@@ -99,29 +107,44 @@ class Node:
     # ------------------------------------------------------------------ #
     # Protocolo de comunicación (broadcast)
     # ------------------------------------------------------------------ #
-    def _broadcast(self, msg: dict, origen: socket.socket):
+    def _broadcast(self, msg: dict, origen):
         with self.lock:
-            desde = self.conexiones[origen]
-            resumen = f"{msg['codigo']} {msg['id'][:8]}"
-
-            if msg["id"] in self.vistos:
-                self._log(f"{resumen} de {desde}: ya procesado, se descarta")
+            desde = self.conexiones.get(origen, "este nodo")
+            if msg["id"] in self.vistos_set:
+                if msg["codigo"] not in SIN_BITACORA:
+                    self._log(f"{self._resumen(msg)} de {desde}: ya procesado, se descarta")
                 return
+            if len(self.vistos) == self.vistos.maxlen:
+                self.vistos_set.discard(self.vistos[0])
             self.vistos.append(msg["id"])
+            self.vistos_set.add(msg["id"])
 
-            if msg["codigo"].endswith("_RES"):
-                if msg["id_solicitud"] in self.respondidas:
-                    self._log(f"{resumen} de {desde}: la solicitud ya tiene respuesta, se descarta")
-                    return
-                self.respondidas.append(msg["id_solicitud"])
+            if origen is not None:
+                msg.setdefault("huella", []).append(self.node_id)
 
             destinos = [s for s in self.conexiones if s is not origen]
-            self._log(f"{resumen} de {desde}: broadcast a {len(destinos)} conexiones")
+            if msg["codigo"] not in SIN_BITACORA:
+                self._log(f"{self._resumen(msg)} de {desde}: broadcast a {len(destinos)} conexiones")
             for sock in destinos:
                 try:
                     enviar(sock, msg)
                 except OSError:
                     pass
+
+    def _latir(self):
+        while True:
+            time.sleep(INTERVALO_HB)
+            with self.lock:
+                conexiones = sorted(self.conexiones.values())
+            hb = mensaje("HB_NODO", self.node_id, nodo=self.node_id, conexiones=conexiones)
+            self._broadcast(hb, None)
+
+    @staticmethod
+    def _resumen(msg: dict) -> str:
+        texto = f"{msg['codigo']} {msg['id'][:8]}"
+        if "folio" in msg:
+            texto += f" folio {msg['folio']}"
+        return texto
 
     def _log(self, text: str):
         print(f"[nodo:{self.node_id}] {text}", flush=True)

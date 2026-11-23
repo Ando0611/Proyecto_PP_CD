@@ -4,76 +4,76 @@ Protocolo de mensajes de la Calculadora Distribuida (arquitectura ADS).
 Todas las conexiones son sockets TCP. Cada mensaje es un objeto JSON en una
 sola línea, terminado con '\n'.
 
-1) Mensaje de conexión (lo primero que se envía al conectarse a un nodo):
-   {"tipo": "conexion", "entidad": "nodo" | "gui" | "servidor", "id": "N1"}
+Mensaje de conexión (lo primero que se envía al conectarse a un nodo):
+    {"tipo": "conexion", "entidad": "nodo" | "gui" | "servidor" | "gestor", "id": "N1"}
+El nodo contesta:
+    {"tipo": "conexion_ok", "entidad": "nodo", "id": "N2"}
 
-   El nodo contesta con su propia identificación:
-   {"tipo": "conexion_ok", "entidad": "nodo", "id": "N2"}
+Todos los demás mensajes viajan por broadcast y llevan como mínimo:
+    "id"      identificador único del mensaje (prevención de ciclos)
+    "codigo"  Código de Contenido (las células deciden con él qué atender)
+    "origen"  célula o nodo que generó el mensaje
+    "huella"  lista con la trayectoria lógica: quién lo generó y por qué
+              nodos/células ha pasado
 
-2) Solicitud (GUI -> Campo de Datos):
-   {
-     "id": "uuid",              # identificador único del mensaje
-     "codigo": "SUM_REQ",       # Código de Contenido
-     "a": 5.0, "b": 3.0,        # operandos
-     "origen": "GUI-1a2b"       # célula que originó el mensaje
-   }
-
-3) Respuesta (célula servidor -> Campo de Datos):
-   {
-     "id": "uuid",              # identificador propio de la respuesta
-     "id_solicitud": "uuid",    # identificador de la solicitud original
-     "codigo": "SUM_RES",       # Código de Contenido
-     "resultado": 8.0,
-     "origen": "SUM-3c4d"       # célula que originó el mensaje
-   }
+Códigos de Contenido:
+    <S>_REQ    solicitud de operación (S = SUM, SUB, MUL, DIV, ...)  inicio del evento
+    ACK        una célula con el gen activo confirma que puede atender
+    EVT_CONF   la GUI confirma el evento (Min. # de ACK alcanzado) y
+               asigna una célula ejecutora
+    <S>_RES    respuesta de la célula ejecutora                     procesamiento
+    EVT_FIN    la GUI da por terminado el evento                    finalización
+    HB         latido de una célula servidor (genes activos)
+    HB_NODO    latido de un nodo (conexiones activas)
+    CLON       una célula anuncia que va a clonar a una célula perdida
+    SVC_ALTA / SVC_BAJA / SVC_MOD   órdenes del Gestor de Servicios
+    SVC_RES    respuesta de una célula a una orden del Gestor
 """
 
 import json
 import uuid
 
-# operación -> servicio (prefijo del Código de Contenido)
+# operación de la GUI -> servicio (prefijo del Código de Contenido)
 SERVICIOS = {"+": "SUM", "-": "SUB", "*": "MUL", "/": "DIV"}
+
+# ---------------------------------------------------------------------- #
+# Parámetros de los protocolos del tercer parcial (en segundos)
+# ---------------------------------------------------------------------- #
+MIN_ACK = 2               # Min. # de ACK por omisión para aceptar un evento
+VENTANA_ACK = 1.0         # tiempo que la GUI espera ACK
+TIMEOUT_PROCESO = 3.0     # tiempo que la GUI espera la respuesta del ejecutor
+INTERVALO_HB = 1.0        # cada cuánto late una célula / nodo
+TIMEOUT_FALLA = 3.0       # sin latido durante este tiempo -> célula perdida
+ESPERA_CLON = 8.0         # tiempo para que aparezca un clon antes de reintentar
+MAX_INTENTOS_CLON = 3     # intentos de clonación por cada célula perdida
 
 
 def nuevo_id() -> str:
     return str(uuid.uuid4())
 
 
+def mensaje(codigo: str, origen: str, **campos) -> dict:
+    """Mensaje genérico de broadcast con id, Código de Contenido, origen y huella."""
+    msg = {"id": nuevo_id(), "codigo": codigo, "origen": origen, "huella": [origen]}
+    msg.update(campos)
+    return msg
+
+
 def make_conexion(entidad: str, entidad_id: str, tipo: str = "conexion") -> dict:
     return {"tipo": tipo, "entidad": entidad, "id": entidad_id}
 
 
-def make_solicitud(origen: str, op: str, a: float, b: float) -> dict:
-    return {
-        "id": nuevo_id(),
-        "codigo": SERVICIOS[op] + "_REQ",
-        "a": a,
-        "b": b,
-        "origen": origen,
-    }
+def make_solicitud(origen: str, folio: str, op: str, a: float, b: float) -> dict:
+    return mensaje(SERVICIOS[op] + "_REQ", origen, folio=folio, a=a, b=b)
 
 
-def make_respuesta(origen: str, solicitud: dict, resultado) -> dict:
-    return {
-        "id": nuevo_id(),
-        "id_solicitud": solicitud["id"],
-        "codigo": solicitud["codigo"].replace("_REQ", "_RES"),
-        "resultado": resultado,
-        "origen": origen,
-    }
+def servicio_de(codigo: str) -> str:
+    """'SUM_REQ' -> 'SUM'."""
+    return codigo.rsplit("_", 1)[0]
 
 
-def compute(servicio: str, a: float, b: float):
-    """Ejecuta la operación aritmética del servicio indicado."""
-    if servicio == "SUM":
-        return a + b
-    if servicio == "SUB":
-        return a - b
-    if servicio == "MUL":
-        return a * b
-    if b == 0:
-        return "Error: división entre cero"
-    return a / b
+def texto_huella(huella) -> str:
+    return " -> ".join(huella)
 
 
 def enviar(sock, msg: dict) -> None:

@@ -17,6 +17,15 @@ genes y siguen atendiendo.
 
 Uso:
     python gestor.py --nodo 127.0.0.1:6001
+
+Opciones para la demostración automática (demo/demo.py):
+    --control     lee órdenes por la entrada estándar; selecciona las células
+                  en el árbol y oprime el botón como lo haría el usuario:
+                    alta <célula>[,<célula>...] <archivo>
+                    mod  <célula>[,<célula>...] <archivo>
+                    baja <célula>[,<célula>...] <servicio>
+                    frente
+    --geometria   tamaño y posición de la ventana, ej. 800x450+0+0
 """
 
 import argparse
@@ -41,11 +50,11 @@ from common.topologia import TablaCelulas  # noqa: E402
 
 
 class GestorApp(tk.Tk):
-    def __init__(self, nodo: str):
+    def __init__(self, nodo: str, control: bool = False, geometria: str = None):
         super().__init__()
         self.gestor_id = f"GESTOR-{nuevo_id()[:4]}"
         self.title(f"Gestor de Servicios ADS - {self.gestor_id}")
-        self.geometry("980x620")
+        self.geometry(geometria or "980x620")
 
         self.nodos: dict = {}            # id nodo -> {"conexiones": [...], "ts": ...}
         self.tabla = TablaCelulas()
@@ -56,6 +65,8 @@ class GestorApp(tk.Tk):
         self.sock = socket.create_connection(parse_direccion(nodo))
         enviar(self.sock, make_conexion("gestor", self.gestor_id))
         threading.Thread(target=self._recibir, daemon=True).start()
+        if control:
+            threading.Thread(target=self._leer_control, daemon=True).start()
         self.after(100, self._poll_inbox)
         self.after(int(INTERVALO_HB * 1000), self._refrescar_topologia)
 
@@ -198,6 +209,35 @@ class GestorApp(tk.Tk):
             pass
         self.inbox.put({"tipo": "desconectado"})
 
+    def _leer_control(self):
+        for linea in sys.stdin:
+            if linea.strip():
+                self.inbox.put({"tipo": "control", "linea": linea.strip()})
+
+    def _control(self, linea: str):
+        """Órdenes de la demostración automática: actúan sobre la propia ventana."""
+        partes = linea.split()
+        if partes[0] == "frente":
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(500, lambda: self.attributes("-topmost", False))
+            return
+        codigos = {"alta": "SVC_ALTA", "mod": "SVC_MOD", "baja": "SVC_BAJA"}
+        if partes[0] not in codigos or len(partes) != 3:
+            return
+        destinos = [c for c in partes[1].split(",") if self.arbol.exists(c)]
+        if not destinos:
+            self._log(f"Orden '{linea}': las células no aparecen en la topología")
+            return
+        self.arbol.selection_set(destinos)
+        self.arbol.see(destinos[0])
+        if partes[0] == "baja":
+            self.servicio_var.set(partes[2])
+        else:
+            self._cargar_archivos()
+            self.archivo_var.set(partes[2])
+        self._orden(codigos[partes[0]])
+
     def _poll_inbox(self):
         try:
             while True:
@@ -213,6 +253,9 @@ class GestorApp(tk.Tk):
         if msg.get("tipo") == "desconectado":
             self.status_var.set("Desconectado del nodo")
             return
+        if msg.get("tipo") == "control":
+            self._control(msg["linea"])
+            return
         codigo = msg.get("codigo")
         if codigo == "HB":
             self.tabla.actualizar(msg)
@@ -226,8 +269,10 @@ class GestorApp(tk.Tk):
 def main():
     parser = argparse.ArgumentParser(description="Gestor de Servicios")
     parser.add_argument("--nodo", required=True, help="Dirección host:puerto del nodo")
+    parser.add_argument("--control", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--geometria", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    GestorApp(args.nodo).mainloop()
+    GestorApp(args.nodo, args.control, args.geometria).mainloop()
 
 
 if __name__ == "__main__":

@@ -22,6 +22,14 @@ en su tabla de eventos; todo lo demás se ignora.
 
 Uso:
     python client.py --nodo 127.0.0.1:6001 [--min-ack 2]
+
+Opciones para la demostración automática (demo/demo.py):
+    --control     lee órdenes por la entrada estándar y las ejecuta en la
+                  ventana como si las escribiera el usuario:
+                    op <a> <operación> <b>   llena los campos y envía
+                    minack <n>               cambia el Min. # de ACK
+                    frente                   pone la ventana al frente
+    --geometria   tamaño y posición de la ventana, ej. 800x450+0+0
 """
 
 import argparse
@@ -48,12 +56,12 @@ COLUMNAS = ("folio", "operacion", "codigo", "ack", "estado", "resultado")
 
 
 class ClientApp(tk.Tk):
-    def __init__(self, nodo: str, min_ack: int):
+    def __init__(self, nodo: str, min_ack: int, control: bool = False, geometria: str = None):
         super().__init__()
         self.cell_id = f"GUI-{nuevo_id()[:4]}"
         self.min_ack = min_ack
         self.title(f"Calculadora ADS - {self.cell_id}")
-        self.geometry("980x560")
+        self.geometry(geometria or "980x560")
 
         self.consecutivo = 0
         self.eventos: dict = {}          # folio -> datos del evento
@@ -65,6 +73,8 @@ class ClientApp(tk.Tk):
         self.sock = socket.create_connection(parse_direccion(nodo))
         enviar(self.sock, make_conexion("gui", self.cell_id))
         threading.Thread(target=self._recibir, daemon=True).start()
+        if control:
+            threading.Thread(target=self._leer_control, daemon=True).start()
         self.after(100, self._poll_inbox)
         self.after(int(INTERVALO_HB * 1000), self._revisar_tabla)
 
@@ -245,6 +255,30 @@ class ClientApp(tk.Tk):
             pass
         self.inbox.put({"tipo": "desconectado"})
 
+    def _leer_control(self):
+        for linea in sys.stdin:
+            if linea.strip():
+                self.inbox.put({"tipo": "control", "linea": linea.strip()})
+
+    def _control(self, linea: str):
+        """Órdenes de la demostración automática: actúan sobre la propia ventana."""
+        partes = linea.split()
+        if partes[0] == "op" and len(partes) == 4:
+            self.entry_a.delete(0, "end")
+            self.entry_a.insert(0, partes[1])
+            self.op_var.set(partes[2])
+            self.entry_b.delete(0, "end")
+            self.entry_b.insert(0, partes[3])
+            self._on_send()
+        elif partes[0] == "minack" and len(partes) == 2:
+            self.min_ack = int(partes[1])
+            self.status_var.set(f"Célula {self.cell_id} | Min. # de ACK: {self.min_ack}")
+            self._log(f"Min. # de ACK cambiado a {self.min_ack}")
+        elif partes[0] == "frente":
+            self.lift()
+            self.attributes("-topmost", True)
+            self.after(500, lambda: self.attributes("-topmost", False))
+
     def _poll_inbox(self):
         try:
             while True:
@@ -266,6 +300,9 @@ class ClientApp(tk.Tk):
         if msg.get("tipo") == "desconectado":
             self.status_var.set("Desconectado del nodo")
             return
+        if msg.get("tipo") == "control":
+            self._control(msg["linea"])
+            return
 
         codigo = msg.get("codigo", "")
         if codigo == "HB":
@@ -285,9 +322,11 @@ def main():
     parser.add_argument("--nodo", required=True, help="Dirección host:puerto del nodo")
     parser.add_argument("--min-ack", type=int, default=MIN_ACK,
                         help=f"Min. # de ACK para aceptar un evento (por omisión {MIN_ACK})")
+    parser.add_argument("--control", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--geometria", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    ClientApp(args.nodo, args.min_ack).mainloop()
+    ClientApp(args.nodo, args.min_ack, args.control, args.geometria).mainloop()
 
 
 if __name__ == "__main__":

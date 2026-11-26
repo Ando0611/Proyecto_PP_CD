@@ -235,6 +235,23 @@ Para simular la falla de una célula (escenario de autorrecuperación) se
 puede matar su proceso con `kill <pid>`; el pid aparece en la consola de la
 célula.
 
+### 10.6 Demostración automática (para el video)
+
+`demo/demo.py` abre todo lo anterior (4 nodos, 16 células servidor, 1 célula
+sin genes, 4 GUI y el Gestor) y ejecuta los 8 escenarios uno por uno. Escribe
+en las ventanas reales de las GUI y del Gestor (llena los operandos y oprime
+los botones), y en la terminal narra cada escenario y muestra el folio, los
+ACK, la huella y los clones observados en la red.
+
+```bash
+python3 demo/demo.py                # Enter para pasar al siguiente paso
+python3 demo/demo.py --auto 8       # avanza solo, 8 s en cada pausa
+python3 demo/demo.py --consolas     # (macOS) abre una Terminal por nodo y otra para las células
+```
+
+Las bitácoras de nodos y células quedan en `demo/logs/`. Al terminar, el
+guion cierra todos los procesos.
+
 ## 11. Prueba automática
 
 `tests/test_tercer_parcial.py` levanta 4 nodos y 4 células sin genes, simula
@@ -259,6 +276,7 @@ python3 tests/test_tercer_parcial.py
 ├── client/client.py     # Célula cliente GUI (foliado)
 ├── gestor/gestor.py     # Gestor de Servicios (topología, alta/baja/modificación)
 ├── microservicios/      # Genes: SUM_v1, SUM_v2, SUB_v1, MUL_v1, DIV_v1
+├── demo/demo.py         # Demostración automática de los 8 escenarios
 ├── tests/test_tercer_parcial.py
 └── README.md
 ```

@@ -1,3 +1,4 @@
 *.mov
 __pycache__/
 *.pyc
+demo/logs/
